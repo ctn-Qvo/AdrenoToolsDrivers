@@ -1,5 +1,5 @@
 diff --git a/src/freedreno/vulkan/tu_common.h b/src/freedreno/vulkan/tu_common.h
-index bf5c503dc55..57b004e0604 100644
+index dfa46d8b359..e4ed1950a2c 100644
 --- a/src/freedreno/vulkan/tu_common.h
 +++ b/src/freedreno/vulkan/tu_common.h
 @@ -66,6 +66,7 @@
@@ -10,11 +10,74 @@ index bf5c503dc55..57b004e0604 100644
  #include "vk_sync_timeline.h"
  #include "wsi_common.h"
  
+diff --git a/src/freedreno/vulkan/tu_descriptor_set.cc b/src/freedreno/vulkan/tu_descriptor_set.cc
+index c892b4e5781..2e8cac4a293 100644
+--- a/src/freedreno/vulkan/tu_descriptor_set.cc
++++ b/src/freedreno/vulkan/tu_descriptor_set.cc
+@@ -1256,17 +1256,33 @@ write_combined_image_sampler_descriptor(uint32_t *dst,
+                                         bool write_sampler,
+                                         bool immutable_sampler_has_subsampled_bit)
+ {
++   if (!image_info) {
++      memset(dst, 0, (immutable_sampler_has_subsampled_bit ? 3 : 2) *
++                       FDL6_TEX_CONST_DWORDS * sizeof(uint32_t));
++      return;
++   }
++
+    write_image_descriptor(dst, descriptor_type, image_info);
+ 
+    /* copy over sampler state */
+    if (write_sampler) {
+       VK_FROM_HANDLE(tu_sampler, sampler, image_info->sampler);
+-      memcpy(dst + FDL6_TEX_CONST_DWORDS, sampler->descriptor, sizeof(sampler->descriptor));
+-      for (unsigned i = A6XX_TEX_SAMP_DWORDS; i < FDL6_TEX_CONST_DWORDS; i++)
+-         dst[i + FDL6_TEX_CONST_DWORDS] = 0;
++      if (sampler) {
++         memcpy(dst + FDL6_TEX_CONST_DWORDS, sampler->descriptor, sizeof(sampler->descriptor));
++         for (unsigned i = A6XX_TEX_SAMP_DWORDS; i < FDL6_TEX_CONST_DWORDS; i++)
++            dst[i + FDL6_TEX_CONST_DWORDS] = 0;
++      } else {
++         memset(dst + FDL6_TEX_CONST_DWORDS, 0,
++                FDL6_TEX_CONST_DWORDS * sizeof(uint32_t));
++      }
+    }
+ 
+    if (immutable_sampler_has_subsampled_bit) {
++      if (image_info->imageView == VK_NULL_HANDLE) {
++         memset(dst + 2 * FDL6_TEX_CONST_DWORDS, 0,
++                FDL6_TEX_CONST_DWORDS * sizeof(uint32_t));
++         return;
++      }
+       VK_FROM_HANDLE(tu_image_view, iview, image_info->imageView);
+       VkDescriptorAddressInfoEXT info = {
+          .address = iview->image->iova +
+@@ -1284,6 +1300,11 @@ write_sampler_descriptor(uint32_t *dst, VkSampler _sampler)
+ {
+    VK_FROM_HANDLE(tu_sampler, sampler, _sampler);
+ 
++   if (!sampler) {
++      memset(dst, 0, FDL6_TEX_CONST_DWORDS * sizeof(uint32_t));
++      return;
++   }
++
+    memcpy(dst, sampler->descriptor, sizeof(sampler->descriptor));
+    for (unsigned i = A6XX_TEX_SAMP_DWORDS; i < FDL6_TEX_CONST_DWORDS; i++)
+       dst[i] = 0;
+@@ -1501,7 +1522,8 @@ tu_update_descriptor_sets(const struct tu_device *device,
+                write_sampler_push(ptr, &samplers[writeset->dstArrayElement + j]);
+             break;
+          case VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR: {
+-            VK_FROM_HANDLE(vk_acceleration_structure, accel_struct, accel_structs->pAccelerationStructures[j]);
++            const VkAccelerationStructureKHR accel_handle = accel_structs ? accel_structs->pAccelerationStructures[j] : VK_NULL_HANDLE;
++            VK_FROM_HANDLE(vk_acceleration_structure, accel_struct, accel_handle);
+             uint32_t max_texel_elements = device->physical_device->info->props.max_texel_buffer_range_elements;
+             if (accel_struct) {
+                write_accel_struct<CHIP>(ptr,
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
-index f081e3ffc27..358710ab7e3 100644
+index 78b3c7f201d..8605c55eb97 100644
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -1001,10 +1001,12 @@ tu_get_physical_device_properties_1_2(struct tu_physical_device *pdevice,
+@@ -1030,10 +1030,12 @@ tu_get_physical_device_properties_1_2(struct tu_physical_device *pdevice,
     p->driverID = VK_DRIVER_ID_MESA_TURNIP;
     memset(p->driverName, 0, sizeof(p->driverName));
     snprintf(p->driverName, VK_MAX_DRIVER_NAME_SIZE,
@@ -25,11 +88,11 @@ index f081e3ffc27..358710ab7e3 100644
     snprintf(p->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
              "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
 +
-    if (pdevice->info->chip >= 7) {
-       p->conformanceVersion = (VkConformanceVersion) {
-          .major = 1,
-@@ -1022,22 +1024,15 @@ tu_get_physical_device_properties_1_2(struct tu_physical_device *pdevice,
-    }
+    p->conformanceVersion = (VkConformanceVersion) {
+       .major = 1,
+       .minor = 4,
+@@ -1042,22 +1044,15 @@ tu_get_physical_device_properties_1_2(struct tu_physical_device *pdevice,
+    };
  
     if (TU_DEBUG(DECK_EMU)) {
 -      p->driverID = VK_DRIVER_ID_MESA_RADV;
@@ -55,7 +118,7 @@ index f081e3ffc27..358710ab7e3 100644
     }
  
     p->shaderRoundingModeRTEFloat16           = true;
-@@ -1104,6 +1099,7 @@ tu_get_physical_device_properties_1_2(struct tu_physical_device *pdevice,
+@@ -1124,6 +1119,7 @@ tu_get_physical_device_properties_1_2(struct tu_physical_device *pdevice,
     p->framebufferIntegerColorSampleCounts = sample_counts;
  }
  
@@ -63,7 +126,7 @@ index f081e3ffc27..358710ab7e3 100644
  static void
  tu_get_physical_device_properties_1_3(struct tu_physical_device *pdevice,
                                        struct vk_properties *p)
-@@ -1352,10 +1348,7 @@ tu_get_properties(struct tu_physical_device *pdevice,
+@@ -1373,10 +1369,7 @@ tu_get_properties(struct tu_physical_device *pdevice,
     props->sparseResidencyAlignedMipSize = false;
     props->sparseResidencyNonResidentStrict = true;
  
@@ -75,7 +138,7 @@ index f081e3ffc27..358710ab7e3 100644
     memcpy(props->pipelineCacheUUID, pdevice->cache_uuid, VK_UUID_SIZE);
  
     if (TU_DEBUG(DECK_EMU)) {
-@@ -1736,24 +1729,13 @@ tu_physical_device_init(struct tu_physical_device *device,
+@@ -1758,24 +1751,13 @@ tu_physical_device_init(struct tu_physical_device *device,
     const struct fd_dev_info info = fd_dev_info(&device->dev_id);
     assert(info.chip);
  
@@ -106,7 +169,7 @@ index f081e3ffc27..358710ab7e3 100644
     if (!device->name) {
        return vk_startup_errorf(instance, VK_ERROR_OUT_OF_HOST_MEMORY,
                                 "device name alloc fail");
-@@ -1814,7 +1796,6 @@ tu_physical_device_init(struct tu_physical_device *device,
+@@ -1836,7 +1818,6 @@ tu_physical_device_init(struct tu_physical_device *device,
           VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
  
        if (instance->drirc.misc.override_uncached_as_cache_coherent) {
@@ -115,10 +178,10 @@ index f081e3ffc27..358710ab7e3 100644
        }
        device->memory.type_count++;
 diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
-index f7f67afa25f..621a80a60c2 100644
+index a0295defa19..f30a420585a 100644
 --- a/src/freedreno/vulkan/tu_device.h
 +++ b/src/freedreno/vulkan/tu_device.h
-@@ -30,6 +30,7 @@
+@@ -29,6 +29,7 @@
  #include "tu_queue.h"
  #include "tu_suballoc.h"
  #include "tu_util.h"
@@ -126,7 +189,7 @@ index f7f67afa25f..621a80a60c2 100644
  
  /* queue types */
  #define TU_QUEUE_GENERAL 0
-@@ -77,6 +78,11 @@ enum tu_kgsl_dma_type
+@@ -76,6 +77,11 @@ enum tu_kgsl_dma_type
     TU_KGSL_DMA_TYPE_DMAHEAP,
  };
  
@@ -138,7 +201,7 @@ index f7f67afa25f..621a80a60c2 100644
  struct tu_queue_family {
     enum tu_queue_type type;
     const VkQueueFamilyProperties *properties;
-@@ -187,6 +193,8 @@ struct tu_physical_device
+@@ -188,6 +194,8 @@ struct tu_physical_device
  
     struct vk_sync_type syncobj_type;
     struct vk_sync_timeline_type timeline_type;
@@ -147,7 +210,7 @@ index f7f67afa25f..621a80a60c2 100644
     const struct vk_sync_type *sync_types[3];
  
     uint32_t device_count;
-@@ -680,13 +688,14 @@ struct tu_u_trace_submission_data
+@@ -678,13 +686,14 @@ struct tu_u_trace_submission_data
     struct u_trace **trace_per_cmd_buffer;
     struct tu_copy_timestamp_data *timestamp_copy_data;
  
@@ -166,15 +229,37 @@ index f7f67afa25f..621a80a60c2 100644
  };
  
  VkResult
-@@ -730,4 +739,4 @@ tu_bo_init_new_cached(struct tu_device *dev, struct vk_object_base *base,
-       flags, NULL, name);
+@@ -740,4 +749,4 @@ tu_bo_ib_flags(struct tu_device *dev)
+    return TU_BO_ALLOC_NO_32B_ROLLOVER;
  }
  
 -#endif /* TU_DEVICE_H */
 +#endif /* TU_DEVICE_H */
 \ No newline at end of file
+diff --git a/src/freedreno/vulkan/tu_drirc_gen.py b/src/freedreno/vulkan/tu_drirc_gen.py
+index 0385aa7204d..0d54ca4c2bd 100644
+--- a/src/freedreno/vulkan/tu_drirc_gen.py
++++ b/src/freedreno/vulkan/tu_drirc_gen.py
+@@ -46,7 +46,9 @@ def declare_options():
+           "Disable conservative LRZ",
+           c_name="disable_conservative_lrz"),
+ 
+-        B("tu_dont_reserve_descriptor_set", False,
++        # [PATCH] 默认释放保留的 HW 描述符集，让 Adreno 650 的 5 个描述符集全部可用，
++        # 规避 Minecraft 26.3 / Iris 需要 5 个 set 时 tu_update_descriptor_sets 越界崩溃。
++        B("tu_dont_reserve_descriptor_set", True,
+           "Don't internally reserve one of the HW descriptor sets for descriptor set dynamic offset support, this frees up an extra descriptor set at the cost of that feature",
+           c_name="dont_reserve_descriptor_set"),
+ 
+@@ -155,4 +157,4 @@ def main():
+ 
+ 
+ if __name__ == '__main__':
+-    main()
++    main()
+\ No newline at end of file
 diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
-index 8b51fa27f68..e6a79dabd72 100644
+index 44af0c22201..e1d56853944 100644
 --- a/src/freedreno/vulkan/tu_knl_kgsl.cc
 +++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
 @@ -10,6 +10,7 @@
@@ -185,7 +270,7 @@ index 8b51fa27f68..e6a79dabd72 100644
  
  #define __user
  #include "ion/ion.h"
-@@ -31,55 +32,132 @@
+@@ -31,48 +32,125 @@
  #include "tu_queue.h"
  #include "tu_rmv.h"
  
@@ -325,14 +410,6 @@ index 8b51fa27f68..e6a79dabd72 100644
  }
  
  static void kgsl_bo_finish(struct tu_device *dev, struct tu_bo *bo);
- 
- static VkResult
- bo_init_new_dmaheap(struct tu_device *dev, struct tu_bo **out_bo, uint64_t size,
--                enum tu_bo_alloc_flags flags)
-+                    enum tu_bo_alloc_flags flags)
- {
-    struct dma_heap_allocation_data alloc = {
-       .len = size,
 @@ -89,22 +167,14 @@ bo_init_new_dmaheap(struct tu_device *dev, struct tu_bo **out_bo, uint64_t size,
     int ret;
     ret = safe_ioctl(dev->physical_device->kgsl_dma_fd, DMA_HEAP_IOCTL_ALLOC,
@@ -350,7 +427,7 @@ index 8b51fa27f68..e6a79dabd72 100644
 -    * alive after the BO is destroyed, so the memory is never reclaimed.
 -    */
     VkResult result =
-       tu_bo_init_dmabuf(dev, out_bo, -1, TU_BO_ALLOC_NO_FLAGS, alloc.fd);
+       tu_bo_init_dmabuf(dev, out_bo, -1, align, TU_BO_ALLOC_NO_FLAGS, alloc.fd);
     close(alloc.fd);
 -
     return result;
@@ -362,7 +439,7 @@ index 8b51fa27f68..e6a79dabd72 100644
  
 -   /* See bo_init_new_dmaheap(): the fd is ours to close. */
     VkResult result =
-       tu_bo_init_dmabuf(dev, out_bo, -1, TU_BO_ALLOC_NO_FLAGS, alloc.fd);
+       tu_bo_init_dmabuf(dev, out_bo, -1, align, TU_BO_ALLOC_NO_FLAGS, alloc.fd);
     close(alloc.fd);
 -
     return result;
@@ -374,7 +451,7 @@ index 8b51fa27f68..e6a79dabd72 100644
  
 -   /* See bo_init_new_dmaheap(): the fd is ours to close. */
     VkResult result =
-       tu_bo_init_dmabuf(dev, out_bo, -1, TU_BO_ALLOC_NO_FLAGS, share.fd);
+       tu_bo_init_dmabuf(dev, out_bo, -1, align, TU_BO_ALLOC_NO_FLAGS, share.fd);
     close(share.fd);
 -
     return result;
@@ -426,7 +503,7 @@ index 8b51fa27f68..e6a79dabd72 100644
     return VK_SUCCESS;
  }
  
-@@ -257,15 +314,10 @@ kgsl_bo_init(struct tu_device *dev,
+@@ -277,15 +334,10 @@ kgsl_bo_init(struct tu_device *dev,
               const char *name)
  {
     if (flags & TU_BO_ALLOC_SHAREABLE) {
@@ -441,8 +518,8 @@ index 8b51fa27f68..e6a79dabd72 100644
 -
        switch(dev->physical_device->kgsl_dma_type) {
        case TU_KGSL_DMA_TYPE_DMAHEAP:
-          return bo_init_new_dmaheap(dev, out_bo, size, flags);
-@@ -284,7 +336,6 @@ kgsl_bo_init(struct tu_device *dev,
+          return bo_init_new_dmaheap(dev, out_bo, size, align, flags);
+@@ -304,7 +356,6 @@ kgsl_bo_init(struct tu_device *dev,
        if (mem_property & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) {
           req.flags |= KGSL_MEMFLAGS_IOCOHERENT;
        }
@@ -450,15 +527,15 @@ index 8b51fa27f68..e6a79dabd72 100644
        req.flags |= KGSL_CACHEMODE_WRITEBACK << KGSL_CACHEMODE_SHIFT;
     } else {
        req.flags |= KGSL_CACHEMODE_WRITECOMBINE << KGSL_CACHEMODE_SHIFT;
-@@ -297,7 +348,6 @@ kgsl_bo_init(struct tu_device *dev,
-       req.flags |= KGSL_MEMFLAGS_USE_CPU_MAP;
+@@ -326,7 +377,6 @@ kgsl_bo_init(struct tu_device *dev,
+       req.flags |= KGSL_MEMFLAGS_FORCE_32BIT;
  
     int ret;
 -
     ret = safe_ioctl(dev->physical_device->local_fd,
                      IOCTL_KGSL_GPUMEM_ALLOC_ID, &req);
     if (ret) {
-@@ -390,15 +440,11 @@ kgsl_bo_init_dmabuf(struct tu_device *dev,
+@@ -422,15 +472,11 @@ kgsl_bo_init_dmabuf(struct tu_device *dev,
  
     struct stat st;
     if (fstat(fd, &st) == 0)
@@ -474,7 +551,7 @@ index 8b51fa27f68..e6a79dabd72 100644
     return VK_SUCCESS;
  }
  
-@@ -413,14 +459,16 @@ static VkResult
+@@ -445,14 +491,16 @@ static VkResult
  kgsl_bo_map(struct tu_device *dev, struct tu_bo *bo, void *placed_addr)
  {
     void *map = MAP_FAILED;
@@ -495,7 +572,7 @@ index 8b51fa27f68..e6a79dabd72 100644
                   bo->shared_fd, 0);
     }
  
-@@ -429,7 +477,6 @@ kgsl_bo_map(struct tu_device *dev, struct tu_bo *bo, void *placed_addr)
+@@ -461,7 +509,6 @@ kgsl_bo_map(struct tu_device *dev, struct tu_bo *bo, void *placed_addr)
  
     bo->map = map;
     TU_RMV(bo_map, dev, bo);
@@ -503,7 +580,7 @@ index 8b51fa27f68..e6a79dabd72 100644
     return VK_SUCCESS;
  }
  
-@@ -463,7 +510,6 @@ kgsl_bo_finish(struct tu_device *dev, struct tu_bo *bo)
+@@ -495,7 +542,6 @@ kgsl_bo_finish(struct tu_device *dev, struct tu_bo *bo)
        .id = bo->gem_handle
     };
  
@@ -511,9 +588,9 @@ index 8b51fa27f68..e6a79dabd72 100644
     memset(bo, 0, sizeof(*bo));
  
     safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_GPUMEM_FREE_ID, &req);
-@@ -477,13 +523,10 @@ kgsl_sparse_vma_init(struct tu_device *dev,
+@@ -509,13 +555,10 @@ kgsl_sparse_vma_init(struct tu_device *dev,
                       enum tu_sparse_vma_flags flags,
-                      uint64_t size, uint64_t client_iova)
+                      uint64_t size, uint64_t align, uint64_t client_iova)
  {
 -   /* Note: we cannot use kgsl_gpumem_alloc_id because it only has a 32-bit
 -    * flags value. kgsl_gpuobj_alloc seems to be the only ioctl we can use.
@@ -526,15 +603,15 @@ index 8b51fa27f68..e6a79dabd72 100644
     };
  
     if (flags & TU_SPARSE_VMA_REPLAYABLE)
-@@ -493,7 +536,6 @@ kgsl_sparse_vma_init(struct tu_device *dev,
-       req.flags |= KGSL_MEMFLAGS_VBO_NO_MAP_ZERO;
+@@ -527,7 +570,6 @@ kgsl_sparse_vma_init(struct tu_device *dev,
+    req.flags |= kgsl_align_flag(align);
  
     int ret;
 -
     ret = safe_ioctl(dev->physical_device->local_fd,
                      IOCTL_KGSL_GPUOBJ_ALLOC, &req);
     if (ret) {
-@@ -518,20 +560,15 @@ kgsl_sparse_vma_init(struct tu_device *dev,
+@@ -552,20 +594,15 @@ kgsl_sparse_vma_init(struct tu_device *dev,
        if (result != VK_SUCCESS)
           return result;
     } else {
@@ -555,7 +632,7 @@ index 8b51fa27f68..e6a79dabd72 100644
        bo->iova = info.gpuaddr;
     }
  
-@@ -548,7 +585,6 @@ kgsl_sparse_vma_finish(struct tu_device *dev,
+@@ -582,7 +619,6 @@ kgsl_sparse_vma_finish(struct tu_device *dev,
        .id = vma->kgsl.virtual_bo->gem_handle
     };
  
@@ -563,7 +640,7 @@ index 8b51fa27f68..e6a79dabd72 100644
     memset(vma->kgsl.virtual_bo, 0, sizeof(*vma->kgsl.virtual_bo));
  
     safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_GPUOBJ_FREE, &req);
-@@ -562,7 +598,6 @@ get_kgsl_prop(int fd, unsigned int type, void *value, size_t size)
+@@ -596,7 +632,6 @@ get_kgsl_prop(int fd, unsigned int type, void *value, size_t size)
        .value = value,
        .sizebytes = size,
     };
@@ -571,7 +648,7 @@ index 8b51fa27f68..e6a79dabd72 100644
     return safe_ioctl(fd, IOCTL_KGSL_DEVICE_GETPROPERTY, &getprop)
               ? VK_ERROR_UNKNOWN
               : VK_SUCCESS;
-@@ -577,21 +612,12 @@ kgsl_is_memory_type_supported(int fd, uint32_t flags)
+@@ -611,21 +646,12 @@ kgsl_is_memory_type_supported(int fd, uint32_t flags)
     };
  
     int ret = safe_ioctl(fd, IOCTL_KGSL_GPUMEM_ALLOC_ID, &req_alloc);
@@ -594,7 +671,7 @@ index 8b51fa27f68..e6a79dabd72 100644
     return supported;
  }
  
-@@ -612,16 +638,14 @@ kgsl_is_virtual_bo_supported(int fd)
+@@ -646,16 +672,14 @@ kgsl_is_virtual_bo_supported(int fd)
     struct kgsl_gpuobj_free req_free_parent = {};
  
     int ret = safe_ioctl(fd, IOCTL_KGSL_GPUOBJ_ALLOC, &req_alloc_parent);
@@ -614,7 +691,7 @@ index 8b51fa27f68..e6a79dabd72 100644
        .child_offset = 0,
        .target_offset = 0,
        .length = 0x1000,
-@@ -629,8 +653,8 @@ kgsl_is_virtual_bo_supported(int fd)
+@@ -663,8 +687,8 @@ kgsl_is_virtual_bo_supported(int fd)
        .op = KGSL_GPUMEM_RANGE_OP_BIND,
     };
  
@@ -625,7 +702,7 @@ index 8b51fa27f68..e6a79dabd72 100644
        .ranges_nents = 1,
        .ranges_size = sizeof(req_range),
        .id = req_alloc_parent.id,
-@@ -638,18 +662,17 @@ kgsl_is_virtual_bo_supported(int fd)
+@@ -672,18 +696,17 @@ kgsl_is_virtual_bo_supported(int fd)
     };
  
     ret = safe_ioctl(fd, IOCTL_KGSL_GPUMEM_BIND_RANGES, &req_ranges);
@@ -647,7 +724,7 @@ index 8b51fa27f68..e6a79dabd72 100644
     safe_ioctl(fd, IOCTL_KGSL_GPUOBJ_FREE, &req_free_parent);
  
     return supported;
-@@ -667,18 +690,18 @@ struct kgsl_syncobj
+@@ -701,18 +724,18 @@ struct kgsl_syncobj
     struct vk_object_base base;
     enum kgsl_syncobj_state state;
  
@@ -671,7 +748,7 @@ index 8b51fa27f68..e6a79dabd72 100644
     s->timestamp = UINT32_MAX;
     s->fd = -1;
  }
-@@ -690,8 +713,9 @@ kgsl_syncobj_reset(struct kgsl_syncobj *s)
+@@ -724,8 +747,9 @@ kgsl_syncobj_reset(struct kgsl_syncobj *s)
        ASSERTED int ret = close(s->fd);
        assert(ret == 0);
     }
@@ -682,7 +759,7 @@ index 8b51fa27f68..e6a79dabd72 100644
     s->timestamp = UINT32_MAX;
     s->fd = -1;
  }
-@@ -703,49 +727,75 @@ kgsl_syncobj_destroy(struct kgsl_syncobj *s)
+@@ -737,49 +761,75 @@ kgsl_syncobj_destroy(struct kgsl_syncobj *s)
  }
  
  static struct kgsl_syncobj
@@ -775,7 +852,7 @@ index 8b51fa27f68..e6a79dabd72 100644
  }
  
  static uint32_t
-@@ -764,27 +814,28 @@ static int
+@@ -798,27 +848,28 @@ static int
  get_relative_ms(uint64_t abs_timeout_ns)
  {
     if (abs_timeout_ns >= INT64_MAX)
@@ -815,7 +892,7 @@ index 8b51fa27f68..e6a79dabd72 100644
                      uint64_t abs_timeout_ns)
  {
     struct kgsl_device_waittimestamp_ctxtid wait = {
-@@ -796,20 +847,20 @@ wait_timestamp_safe(int fd,
+@@ -830,20 +881,20 @@ wait_timestamp_safe(int fd,
     while (true) {
        int ret = ioctl(fd, IOCTL_KGSL_DEVICE_WAITTIMESTAMP_CTXTID, &wait);
  
@@ -848,7 +925,7 @@ index 8b51fa27f68..e6a79dabd72 100644
     }
  }
  
-@@ -817,8 +868,10 @@ static VkResult
+@@ -851,8 +902,10 @@ static VkResult
  kgsl_queue_wait_fence(struct tu_queue *queue, uint32_t fence,
                        uint64_t timeout_ns)
  {
@@ -860,7 +937,7 @@ index 8b51fa27f68..e6a79dabd72 100644
     return wait_timestamp_safe(queue->device->fd, queue->msm_queue_id,
                                fence, abs_timeout_ns);
  }
-@@ -828,14 +881,12 @@ kgsl_syncobj_wait(struct tu_device *device,
+@@ -862,14 +915,12 @@ kgsl_syncobj_wait(struct tu_device *device,
                    struct kgsl_syncobj *s,
                    uint64_t abs_timeout_ns)
  {
@@ -879,7 +956,7 @@ index 8b51fa27f68..e6a79dabd72 100644
  
        pthread_mutex_lock(&device->submit_mutex);
        struct timespec abstime;
-@@ -856,22 +907,17 @@ kgsl_syncobj_wait(struct tu_device *device,
+@@ -890,22 +941,17 @@ kgsl_syncobj_wait(struct tu_device *device,
              return VK_TIMEOUT;
           }
        }
@@ -904,7 +981,7 @@ index 8b51fa27f68..e6a79dabd72 100644
     case KGSL_SYNCOBJ_STATE_FD: {
        int ret = sync_wait(s->fd, get_relative_ms(abs_timeout_ns));
        if (ret) {
-@@ -881,18 +927,14 @@ kgsl_syncobj_wait(struct tu_device *device,
+@@ -915,18 +961,14 @@ kgsl_syncobj_wait(struct tu_device *device,
           return VK_SUCCESS;
        }
     }
@@ -925,7 +1002,7 @@ index 8b51fa27f68..e6a79dabd72 100644
  {
     if (count == 0)
        return VK_TIMEOUT;
-@@ -901,76 +943,124 @@ kgsl_syncobj_wait_any(struct tu_device* device, struct kgsl_syncobj **syncobjs,
+@@ -935,76 +977,124 @@ kgsl_syncobj_wait_any(struct tu_device* device, struct kgsl_syncobj **syncobjs,
  
     uint32_t num_fds = 0;
     struct tu_queue *queue = NULL;
@@ -1085,7 +1162,7 @@ index 8b51fa27f68..e6a79dabd72 100644
        struct pollfd *fds = (struct pollfd *) poll_fds.data;
        uint32_t fds_count = u_vector_length(&poll_fds);
        do {
-@@ -990,8 +1080,10 @@ kgsl_syncobj_wait_any(struct tu_device* device, struct kgsl_syncobj **syncobjs,
+@@ -1024,8 +1114,10 @@ kgsl_syncobj_wait_any(struct tu_device* device, struct kgsl_syncobj **syncobjs,
           }
        } while (ret == -1 && (errno == EINTR || errno == EAGAIN));
  
@@ -1098,7 +1175,7 @@ index 8b51fa27f68..e6a79dabd72 100644
  
        if (ret != 0) {
           assert(errno == ETIME);
-@@ -1014,21 +1106,17 @@ kgsl_syncobj_export(struct kgsl_syncobj *s, int *pFd)
+@@ -1048,21 +1140,17 @@ kgsl_syncobj_export(struct kgsl_syncobj *s, int *pFd)
     switch (s->state) {
     case KGSL_SYNCOBJ_STATE_SIGNALED:
     case KGSL_SYNCOBJ_STATE_UNSIGNALED:
@@ -1120,7 +1197,7 @@ index 8b51fa27f68..e6a79dabd72 100644
     default:
        UNREACHABLE("Invalid syncobj state");
     }
-@@ -1044,7 +1132,6 @@ kgsl_syncobj_import(struct kgsl_syncobj *s, int fd)
+@@ -1078,7 +1166,6 @@ kgsl_syncobj_import(struct kgsl_syncobj *s, int fd)
     } else {
        s->state = KGSL_SYNCOBJ_STATE_SIGNALED;
     }
@@ -1128,7 +1205,7 @@ index 8b51fa27f68..e6a79dabd72 100644
     return VK_SUCCESS;
  }
  
-@@ -1054,77 +1141,148 @@ sync_merge_close(const char *name, int fd1, int fd2, bool close_fd2)
+@@ -1088,77 +1175,148 @@ sync_merge_close(const char *name, int fd1, int fd2, bool close_fd2)
     int fd = sync_merge(name, fd1, fd2);
     if (fd < 0)
        return -1;
@@ -1309,7 +1386,7 @@ index 8b51fa27f68..e6a79dabd72 100644
     return ret;
  }
  
-@@ -1206,14 +1364,12 @@ vk_kgsl_sync_wait_many(struct vk_device *_device,
+@@ -1240,14 +1398,12 @@ vk_kgsl_sync_wait_many(struct vk_device *_device,
           syncobjs[i] =
              &container_of(waits[i].sync, struct vk_kgsl_syncobj, vk)->syncobj;
        }
@@ -1324,7 +1401,7 @@ index 8b51fa27f68..e6a79dabd72 100644
           VkResult result =
              kgsl_syncobj_wait(device, &s->syncobj, abs_timeout_ns);
           if (result != VK_SUCCESS)
-@@ -1269,58 +1425,463 @@ const struct vk_sync_type vk_kgsl_sync_type = {
+@@ -1303,47 +1459,452 @@ const struct vk_sync_type vk_kgsl_sync_type = {
     .export_sync_file = vk_kgsl_sync_export_sync_file,
  };
  
@@ -1398,13 +1475,6 @@ index 8b51fa27f68..e6a79dabd72 100644
 -   struct kgsl_command_object *cmds = (struct kgsl_command_object *)
 -      util_dynarray_grow(&submit->commands, struct kgsl_command_object,
 -                      num_entries);
--
--   for (unsigned i = 0; i < num_entries; i++) {
--      cmds[i] = (struct kgsl_command_object) {
--         .gpuaddr = entries[i].bo->iova + entries[i].offset,
--         .size = entries[i].size,
--         .flags = KGSL_CMDLIST_IB,
--         .id = entries[i].bo->gem_handle,
 +   struct tu_device *device = container_of(_device, struct tu_device, vk);
 +   struct kgsl_timeline_val *timeline_vals =
 +      (struct kgsl_timeline_val *) alloca(signal_count * sizeof(struct kgsl_timeline_val));
@@ -1415,9 +1485,11 @@ index 8b51fa27f68..e6a79dabd72 100644
 +      timeline_vals[i] = (struct kgsl_timeline_val) {
 +         .seqno = signals[i].signal_value,
 +         .timeline = timeline->id,
-       };
-    }
-+
++      };
++   }
+ 
+-   for (unsigned i = 0; i < num_entries; i++) {
+-      cmds[i] = (struct kgsl_command_object) {
 +   int ret = kgsl_timeline_signal_ioctl(device->physical_device->local_fd,
 +                                        timeline_vals, signal_count);
 +   if (ret) {
@@ -1425,11 +1497,8 @@ index 8b51fa27f68..e6a79dabd72 100644
 +                       "kgsl_timeline_signal failed: %m");
 +   }
 +   return VK_SUCCESS;
- }
- 
--static void
--kgsl_submit_add_bind(struct tu_device *device,
--                     void *_submit,
++}
++
 +static VkResult
 +vk_kgsl_timeline_signal(struct vk_device *device,
 +                        struct vk_sync *sync,
@@ -1812,21 +1881,10 @@ index 8b51fa27f68..e6a79dabd72 100644
 +
 +   for (unsigned i = 0; i < num_entries; i++) {
 +      cmds[i] = (struct kgsl_command_object) {
-+         .gpuaddr = entries[i].bo->iova + entries[i].offset,
-+         .size = entries[i].size,
-+         .flags = KGSL_CMDLIST_IB,
-+         .id = entries[i].bo->gem_handle,
-+      };
-+   }
-+}
-+
-+static void
-+kgsl_submit_add_bind(struct tu_device *device,
-+                     void *_submit,
-                      struct tu_sparse_vma *vma, uint64_t vma_offset,
-                      struct tu_bo *bo, uint64_t bo_offset,
-                      uint64_t size)
-@@ -1346,7 +1907,6 @@ kgsl_submit_add_bind(struct tu_device *device,
+          .gpuaddr = entries[i].bo->iova + entries[i].offset,
+          .size = entries[i].size,
+          .flags = KGSL_CMDLIST_IB,
+@@ -1380,7 +1941,6 @@ kgsl_submit_add_bind(struct tu_device *device,
           .target = vma->kgsl.virtual_bo->gem_handle,
        };
  
@@ -1834,7 +1892,7 @@ index 8b51fa27f68..e6a79dabd72 100644
        util_dynarray_append(&submit->bind_cmds, bind);
  
        submit->cur_vma = vma;
-@@ -1364,14 +1924,12 @@ kgsl_submit_add_bind(struct tu_device *device,
+@@ -1398,14 +1958,12 @@ kgsl_submit_add_bind(struct tu_device *device,
     util_dynarray_append(&submit->ranges, range);
  }
  
@@ -1852,7 +1910,7 @@ index 8b51fa27f68..e6a79dabd72 100644
     unsigned range_count =
        util_dynarray_num_elements(&submit->ranges,
                                   struct kgsl_gpumem_bind_range);
-@@ -1386,307 +1944,411 @@ kgsl_bind_finalize(struct tu_kgsl_queue_submit *submit)
+@@ -1420,307 +1978,411 @@ kgsl_bind_finalize(struct tu_kgsl_queue_submit *submit)
     }
  }
  
@@ -2305,7 +2363,7 @@ index 8b51fa27f68..e6a79dabd72 100644
 +         goto fail;
        }
 -   }
- 
+-
 -#if HAVE_PERFETTO
 -   if (profiling_buffer) {
 -      /* We need to wait for KGSL to queue the GPU command before we can read
@@ -2313,7 +2371,7 @@ index 8b51fa27f68..e6a79dabd72 100644
 -       * long, we can just busy-wait for it.
 -       */
 -      while (p_atomic_read(&profiling_buffer->gpu_ticks_queued) == 0);
--
+ 
 -      struct kgsl_perfcounter_read_group perf = {
 -         .groupid = KGSL_PERFCOUNTER_GROUP_ALWAYSON,
 -         .countable = 0,
@@ -2474,7 +2532,7 @@ index 8b51fa27f68..e6a79dabd72 100644
  }
  
  static VkResult
-@@ -1699,7 +2361,6 @@ kgsl_device_init(struct tu_device *dev)
+@@ -1733,7 +2395,6 @@ kgsl_device_init(struct tu_device *dev)
  static void
  kgsl_device_finish(struct tu_device *dev)
  {
@@ -2482,7 +2540,7 @@ index 8b51fa27f68..e6a79dabd72 100644
  }
  
  static int
-@@ -1712,7 +2373,6 @@ kgsl_device_get_gpu_timestamp(struct tu_device *dev, uint64_t *ts)
+@@ -1746,7 +2407,6 @@ kgsl_device_get_gpu_timestamp(struct tu_device *dev, uint64_t *ts)
  static int
  kgsl_device_get_suspend_count(struct tu_device *dev, uint64_t *suspend_count)
  {
@@ -2490,7 +2548,7 @@ index 8b51fa27f68..e6a79dabd72 100644
     *suspend_count = 0;
     return 0;
  }
-@@ -1722,56 +2382,48 @@ kgsl_device_check_status(struct tu_device *device)
+@@ -1756,56 +2416,48 @@ kgsl_device_check_status(struct tu_device *device)
  {
     for (unsigned i = 0; i < TU_MAX_QUEUE_FAMILIES; i++) {
        for (unsigned q = 0; q < device->queue_count[i]; q++) {
@@ -2572,7 +2630,7 @@ index 8b51fa27f68..e6a79dabd72 100644
  };
  
  static bool
-@@ -1781,7 +2433,6 @@ tu_kgsl_get_raytracing(int fd)
+@@ -1815,7 +2467,6 @@ tu_kgsl_get_raytracing(int fd)
     int ret = get_kgsl_prop(fd, KGSL_PROP_IS_RAYTRACING_ENABLED, &value, sizeof(value));
     if (ret)
        return false;
@@ -2580,9 +2638,9 @@ index 8b51fa27f68..e6a79dabd72 100644
     return value;
  }
  
-@@ -1801,9 +2452,11 @@ tu_knl_kgsl_load(struct tu_instance *instance, int fd)
+@@ -1833,9 +2484,11 @@ tu_knl_kgsl_load(struct tu_instance *instance, int fd)
+    if (!device)
        return vk_error(instance, VK_ERROR_OUT_OF_HOST_MEMORY);
-    }
  
 +   uint32_t dummy_timeline_id = 0;
 +   int dma_fd = -1;
@@ -2593,7 +2651,7 @@ index 8b51fa27f68..e6a79dabd72 100644
  
     dma_fd = open(dma_heap_path, O_RDONLY);
     if (dma_fd >= 0) {
-@@ -1811,7 +2464,6 @@ tu_knl_kgsl_load(struct tu_instance *instance, int fd)
+@@ -1843,7 +2496,6 @@ tu_knl_kgsl_load(struct tu_instance *instance, int fd)
     } else {
        dma_fd = open(ion_path, O_RDONLY);
        if (dma_fd >= 0) {
@@ -2601,7 +2659,7 @@ index 8b51fa27f68..e6a79dabd72 100644
           struct ion_handle_data free = { .handle = 0 };
           if (safe_ioctl(dma_fd, ION_IOC_FREE, &free) >= 0 || errno != ENOTTY)
              device->kgsl_dma_type = TU_KGSL_DMA_TYPE_ION_LEGACY;
-@@ -1847,12 +2499,9 @@ tu_knl_kgsl_load(struct tu_instance *instance, int fd)
+@@ -1879,12 +2531,9 @@ tu_knl_kgsl_load(struct tu_instance *instance, int fd)
  
     if (get_kgsl_prop(fd, KGSL_PROP_UCHE_TRAP_BASE, &device->uche_trap_base,
                       sizeof(device->uche_trap_base))) {
@@ -2614,7 +2672,7 @@ index 8b51fa27f68..e6a79dabd72 100644
     device->instance = instance;
     device->master_fd = -1;
     device->local_fd = fd;
-@@ -1867,13 +2516,24 @@ tu_knl_kgsl_load(struct tu_instance *instance, int fd)
+@@ -1899,13 +2548,24 @@ tu_knl_kgsl_load(struct tu_instance *instance, int fd)
     device->gmem_base = gmem_iova;
  
     device->has_raytracing = tu_kgsl_get_raytracing(fd);
@@ -2644,15 +2702,15 @@ index 8b51fa27f68..e6a79dabd72 100644
     device->sync_types[2] = NULL;
  
     device->heap.size = tu_get_system_heap_size(device);
-@@ -1883,7 +2543,6 @@ tu_knl_kgsl_load(struct tu_instance *instance, int fd)
-    device->has_set_iova = kgsl_is_memory_type_supported(
-       fd, KGSL_MEMFLAGS_USE_CPU_MAP);
+@@ -1917,7 +2577,6 @@ tu_knl_kgsl_load(struct tu_instance *instance, int fd)
+ 
+    device->has_iova_align = true;
  
 -   /* Even if kernel is new enough, the GPU itself may not support it. */
     device->has_cached_coherent_memory = kgsl_is_memory_type_supported(
        fd, KGSL_MEMFLAGS_IOCOHERENT |
               (KGSL_CACHEMODE_WRITEBACK << KGSL_CACHEMODE_SHIFT));
-@@ -1893,36 +2552,25 @@ tu_knl_kgsl_load(struct tu_instance *instance, int fd)
+@@ -1927,36 +2586,25 @@ tu_knl_kgsl_load(struct tu_instance *instance, int fd)
     device->has_lazy_bos = device->has_sparse;
     get_kgsl_prop(fd, KGSL_PROP_GPU_VA64_SIZE, &device->va_size,
                   sizeof(device->va_size));
@@ -2692,15 +2750,8 @@ index 8b51fa27f68..e6a79dabd72 100644
        break;
     case KGSL_UBWC_4_0:
     case KGSL_UBWC_5_0:
-@@ -1931,18 +2579,15 @@ tu_knl_kgsl_load(struct tu_instance *instance, int fd)
-       device->ubwc_config.macrotile_mode = FDL_MACROTILE_8_CHANNEL;
-       break;
-    default:
--      return vk_errorf(instance, VK_ERROR_INITIALIZATION_FAILED,
--                       "unknown UBWC version 0x%x", ubwc_version);
-+      result = vk_errorf(instance, VK_ERROR_INITIALIZATION_FAILED,
-+                         "unknown UBWC version 0x%x", ubwc_version);
-+      goto fail;
+@@ -1969,14 +2617,10 @@ tu_knl_kgsl_load(struct tu_instance *instance, int fd)
+       goto fail;
     }
  
 -   /* kgsl unfortunately hardcodes some settings for certain GPUs and doesn't
@@ -2714,7 +2765,7 @@ index 8b51fa27f68..e6a79dabd72 100644
        device->ubwc_config.bank_swizzle_levels = 0x4;
     }
  
-@@ -1962,4 +2607,4 @@ fail:
+@@ -1995,4 +2639,4 @@ fail:
     if (dma_fd >= 0)
        close(dma_fd);
     return result;
